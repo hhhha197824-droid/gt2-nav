@@ -1,0 +1,41 @@
+name: Build GT2Nav IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate and Build IPA
+        run: |
+          PROJECT_DIR=$(dirname "$(find . -name project.yml | head -n 1)")
+          cd "$PROJECT_DIR"
+          xcodegen generate
+          xcodebuild \
+            -project GT2Nav.xcodeproj \
+            -scheme GT2Nav \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/GT2Nav.app Payload/
+          zip -r "$GITHUB_WORKSPACE/GT2Nav.ipa" Payload
+
+      - name: Upload GT2Nav.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: GT2Nav-IPA
+          path: GT2Nav.ipa
