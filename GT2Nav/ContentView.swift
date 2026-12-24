@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreLocation
 
 struct ContentView: View {
     @StateObject private var nav = NavigationManager()
