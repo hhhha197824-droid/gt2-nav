@@ -1,0 +1,21 @@
+HUONG DAN NHANH CAI APP GT2 NAV LEN IPHONE XS MAX
+(Khong can biet lap trinh, khong can the tin dung, khong can API Key)
+
+BUOC 1: TAO FILE CAI DAT (.ipa) TREN GITHUB (MIEN PHI)
+1. Vao https://github.com -> Dang ky / Dang nhap tai khoan.
+2. Bam dau "+" goc tren phai -> "New repository" -> dat ten "gt2-nav" -> chon "Private" -> bam "Create repository".
+3. Bam chu "uploading an existing file".
+4. Giai nen file GT2Nav-iOS-v2.zip nay, roi keo TAT CA thu muc ben trong (gom thu muc .github, thu muc GT2Nav va file project.yml) tha vao trang GitHub.
+5. Bam nut xanh "Commit changes".
+6. Chuyen sang tab "Actions" o thanh tren cung -> cho khoang 2-3 phut den khi hien dau tich XANH -> bam vao dong do -> keo xuong muc "Artifacts" -> bam tai "GT2Nav-IPA" ve may tinh (giai nen ra se duoc file GT2Nav.ipa).
+
+BUOC 2: CAI GT2Nav.ipa LEN IPHONE XS MAX
+1. Tai phan mem Sideloadly (https://sideloadly.io) ve may tinh va cai dat.
+2. Cam cap iPhone XS Max vao may tinh (bam "Tin cay / Trust" tren iPhone).
+3. Mo Sideloadly -> keo file GT2Nav.ipa tha vao o "IPA" -> nhap Apple ID cua ban -> bam "Start".
+4. Tren iPhone: Vao Cai dat -> Cai dat chung -> Quan ly VPN & Thiet bi -> bam vao Apple ID cua ban -> chon "Tin cay".
+
+BUOC 3: BAT THONG BAO SANG HUAWEI WATCH GT 2
+1. Mo app Huawei Health -> Thiet bi -> Watch GT 2 -> Thong bao -> Bat "Thong bao" va bat muc "Khac (Other)".
+2. Vao Cai dat iPhone -> Bluetooth -> bam chu (i) canh GT 2 -> bat "Chia se thong bao he thong".
+3. Mo app GT2 Nav tren iPhone -> bam "Cho phep" (Vi tri: Luon luon, Thong bao: Cho phep) -> bam nut "Gui tin thu sang dong ho GT 2" de kiem tra rung!
