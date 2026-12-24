@@ -3,6 +3,64 @@ import Combine
 import CoreLocation
 import MapKit
 
+final class PlaceSearchManager: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
+    @Published var queryFragment: String = "" {
+        didSet {
+            let trimmed = queryFragment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                results = []
+            } else {
+                completer.queryFragment = trimmed
+            }
+        }
+    }
+    @Published var results: [MKLocalSearchCompletion] = []
+
+    private let completer = MKLocalSearchCompleter()
+
+    override init() {
+        super.init()
+        completer.delegate = self
+        completer.resultTypes = [.address, .pointOfInterest]
+    }
+
+    func updateRegion(center: CLLocationCoordinate2D) {
+        completer.region = MKCoordinateRegion(
+            center: center,
+            latitudinalMeters: 30000,
+            longitudinalMeters: 30000
+        )
+    }
+
+    func clear() {
+        queryFragment = ""
+        results = []
+    }
+
+    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
+        DispatchQueue.main.async {
+            self.results = Array(completer.results.prefix(6))
+        }
+    }
+
+    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
+        DispatchQueue.main.async {
+            self.results = []
+        }
+    }
+
+    func resolveCompletion(_ completion: MKLocalSearchCompletion) async -> ParsedDestination? {
+        let request = MKLocalSearch.Request(completion: completion)
+        let search = MKLocalSearch(request: request)
+        guard let response = try? await search.start(),
+              let item = response.mapItems.first else {
+            return nil
+        }
+        let name = item.name ?? completion.title
+        return ParsedDestination(coordinate: item.placemark.coordinate, title: name)
+    }
+}
+
 final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var isNavigating: Bool = false
     @Published var isLoading: Bool = false
@@ -16,6 +74,10 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
     @Published var errorMessage: String? = nil
     @Published var lastWatchAlertText: String = ""
     @Published var gpsReady: Bool = false
+
+    @Published var userCoordinate: CLLocationCoordinate2D? = nil
+    @Published var selectedDestination: CLLocationCoordinate2D? = nil
+    @Published var currentRoute: MKRoute? = nil
 
     private let locationManager = CLLocationManager()
     private var currentLocation: CLLocation?
@@ -58,6 +120,35 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         }
     }
 
+    func startNavigation(to coordinate: CLLocationCoordinate2D, title: String) {
+        DispatchQueue.main.async {
+            self.errorMessage = nil
+            self.isLoading = true
+            self.destinationCoordinate = coordinate
+            self.selectedDestination = coordinate
+            self.destinationName = title
+            self.statusText = "Đang tính lộ trình đến \(title)..."
+        }
+
+        locationManager.startUpdatingLocation()
+        if locationManager.authorizationStatus == .authorizedWhenInUse {
+            locationManager.requestAlwaysAuthorization()
+        }
+
+        Task {
+            do {
+                try await self.waitForLocationIfNeeded()
+                await self.calculateRoute(to: coordinate, isReroute: false)
+            } catch {
+                await MainActor.run {
+                    self.isLoading = false
+                    self.errorMessage = error.localizedDescription
+                    self.statusText = "Không thể bắt đầu dẫn đường"
+                }
+            }
+        }
+    }
+
     func startNavigation(input: String) {
         DispatchQueue.main.async {
             self.errorMessage = nil
@@ -75,6 +166,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
                 let dest = try await GoogleMapsLinkParser.resolve(input: input, near: self.currentLocation)
                 await MainActor.run {
                     self.destinationCoordinate = dest.coordinate
+                    self.selectedDestination = dest.coordinate
                     self.destinationName = dest.title
                     self.statusText = "Đang tính lộ trình đến \(dest.title)..."
                 }
@@ -93,7 +185,6 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
     func stopNavigation() {
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
-        locationManager.stopUpdatingLocation()
 
         DispatchQueue.main.async {
             self.isNavigating = false
@@ -102,7 +193,9 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
             self.currentStepIndex = 0
             self.triggeredMilestones.removeAll()
             self.destinationCoordinate = nil
-            self.statusText = "Đã dừng dẫn đường (đã tắt GPS tiết kiệm pin)"
+            self.selectedDestination = nil
+            self.currentRoute = nil
+            self.statusText = "Đã dừng dẫn đường"
         }
     }
 
@@ -142,6 +235,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
             let validSteps = route.steps.filter { !$0.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             await MainActor.run {
+                self.currentRoute = route
                 self.steps = validSteps
                 self.currentStepIndex = 0
                 self.triggeredMilestones.removeAll()
@@ -183,6 +277,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
         DispatchQueue.main.async {
             self.gpsReady = true
+            self.userCoordinate = latest.coordinate
             self.currentSpeedKmh = max(0, Int((latest.speed * 3.6).rounded()))
         }
 
