@@ -19,7 +19,6 @@ enum MapLayerMode: Int, CaseIterable {
     var tileTemplate: String? {
         switch self {
         case .googleRoad:
-            // scale=2 giúp tên đường và hẻm sắc nét trên màn hình Retina OLED iPhone XS Max
             return "https://mt1.google.com/vt/lyrs=m&hl=vi&scale=2&x={x}&y={y}&z={z}"
         case .googleSatellite:
             return "https://mt1.google.com/vt/lyrs=y&hl=vi&scale=2&x={x}&y={y}&z={z}"
@@ -34,7 +33,6 @@ enum MapLayerMode: Int, CaseIterable {
     }
 }
 
-// Bộ đếm giữ nút chống chạm nhầm (0% CPU khi không chạm)
 final class HoldButtonController: ObservableObject {
     @Published var progress: CGFloat = 0
     @Published var isHolding: Bool = false
@@ -103,9 +101,8 @@ struct HoldToStopButton: View {
             HStack(spacing: 8) {
                 Image(systemName: "stop.circle.fill")
                 Text(controller.isHolding ? "Đang giữ để dừng..." : "Giữ 1.5 giây để DỪNG dẫn đường")
-                    .fontWeight(.bold)
+                    .font(.system(size: 15, weight: .bold))
             }
-            .font(.system(size: 15, weight: .bold))
             .foregroundColor(.white)
             .frame(maxWidth: .infinity, minHeight: 52)
         }
@@ -307,6 +304,7 @@ struct ContentView: View {
     @State private var focusPinTrigger: Int = 0
     @State private var showSetupSheet: Bool = false
     @State private var savedConfirmationText: String? = nil
+    @State private var testHintText: String? = nil
 
     private let surfaceBg = Color(red: 0.05, green: 0.10, blue: 0.19).opacity(0.95)
     private let cardStroke = Color.white.opacity(0.14)
@@ -314,7 +312,6 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // 1. Bản đồ toàn màn hình (mặc định nền Google Maps tiếng Việt nét 2x)
             InteractiveMapView(
                 userCoordinate: nav.userCoordinate,
                 pinCoordinate: nav.isNavigating ? nav.selectedDestination : selectedPin?.coordinate,
@@ -334,7 +331,6 @@ struct ContentView: View {
             )
             .ignoresSafeArea()
 
-            // 2. Lớp giao diện công thái học (Trên: nhìn lướt | Dưới: vùng ngón cái)
             VStack(spacing: 10) {
                 if nav.isNavigating {
                     activeTurnBanner
@@ -364,12 +360,12 @@ struct ContentView: View {
 
                 Spacer()
 
-                // Nút tiện ích nổi bên phải (Tầm ngón cái)
                 HStack {
                     Spacer()
                     VStack(spacing: 10) {
                         Button(action: {
-                            nav.sendTestToWatch()
+                            nav.sendTestToWatch(delaySeconds: 5.0)
+                            testHintText = "Khóa màn hình iPhone ngay! GT 2 sẽ rung sau 5 giây."
                         }) {
                             Image(systemName: "applewatch.radiowaves.left.and.right")
                                 .font(.system(size: 18, weight: .semibold))
@@ -396,7 +392,6 @@ struct ContentView: View {
                     }
                 }
 
-                // Bottom Sheet vùng ngón cái
                 if nav.isNavigating {
                     activeBottomCard
                 } else if let pin = selectedPin {
@@ -425,7 +420,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Thanh trạng thái nhìn lướt phía trên
     private var topStatusStrip: some View {
         HStack(spacing: 8) {
             Button(action: {
@@ -482,12 +476,11 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Banner chỉ dẫn rẽ tương phản cao ngoài trời
     private var activeTurnBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(nav.currentDirectionBadge)
-                    .font(.system(size: 22, weight: .heavy, design: .monospaced))
+                    .font(.system(size: 21, weight: .heavy))
                     .foregroundColor(.white)
                 Spacer()
                 Text(formatMeters(nav.distanceToNextTurn))
@@ -497,11 +490,11 @@ struct ContentView: View {
 
             Text(nav.currentStreetText)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(Color.white.opacity(0.9))
+                .foregroundColor(Color.white.opacity(0.92))
                 .lineLimit(2)
 
             HStack(spacing: 6) {
-                Text("Mốc rung GT 2:")
+                Text("Báo gần chỗ quẹo:")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(Color.white.opacity(0.65))
 
@@ -544,10 +537,8 @@ struct ContentView: View {
         .shadow(color: Color.black.opacity(0.42), radius: 10, x: 0, y: 4)
     }
 
-    // MARK: - Bottom Sheet 1: Trạng thái chờ (Vùng ngón cái 1 tay)
     private var idleBottomCard: some View {
         VStack(spacing: 10) {
-            // Danh sách gợi ý xổ lên ngay phía trên ô tìm kiếm
             if !searchManager.results.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(searchManager.results, id: \.self) { item in
@@ -588,7 +579,6 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(cardStroke, lineWidth: 1))
             }
 
-            // Hàng chip 1 chạm: Nhà, Công ty, Dán link GG Maps
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button(action: {
@@ -659,7 +649,6 @@ struct ContentView: View {
                 }
             }
 
-            // Ô tìm kiếm vùng ngón cái
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -700,14 +689,19 @@ struct ContentView: View {
                 .disabled(nav.isLoading || searchManager.queryFragment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            if !nav.lastWatchAlertText.isEmpty {
-                Text("Tin mới gửi GT 2: \(nav.lastWatchAlertText)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.7))
+            if let hint = testHintText {
+                Text(hint)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.yellow)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !nav.lastWatchAlertText.isEmpty {
+                Text("GT 2 vừa nhận: \(nav.lastWatchAlertText)")
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.white.opacity(0.75))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .lineLimit(1)
             } else {
-                Text("Chạm giữ 0.6 giây trên bản đồ để thả ghim • Khóa màn hình bỏ túi vẫn rung GT 2")
+                Text("Chạm giữ 0.6s trên bản đồ để ghim • Chỉ rung GT 2 khi gần chỗ quẹo")
                     .font(.caption2)
                     .foregroundColor(Color.white.opacity(0.62))
                     .multilineTextAlignment(.center)
@@ -721,7 +715,6 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Bottom Sheet 2: Xem trước điểm đến & lưu nhanh
     private func selectedPinCard(pin: ParsedDestination) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
@@ -792,14 +785,14 @@ struct ContentView: View {
             }
 
             Button(action: {
+                testHintText = nil
                 nav.startNavigation(to: pin.coordinate, title: pin.title)
             }) {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
                     Text(nav.isLoading ? "Đang tính đường..." : "Bắt đầu dẫn đường sang GT 2")
-                        .fontWeight(.bold)
+                        .font(.system(size: 16, weight: .bold))
                 }
-                .font(.system(size: 16, weight: .bold))
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Color.blue)
                 .foregroundColor(.white)
@@ -814,7 +807,6 @@ struct ContentView: View {
         .shadow(color: Color.black.opacity(0.4), radius: 12, x: 0, y: -2)
     }
 
-    // MARK: - Bottom Sheet 3: Đang dẫn đường (Giữ 1.5 giây để Dừng)
     private var activeBottomCard: some View {
         VStack(spacing: 10) {
             HStack {
@@ -843,8 +835,8 @@ struct ContentView: View {
 
             if !nav.lastWatchAlertText.isEmpty {
                 Text("GT 2: \(nav.lastWatchAlertText)")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(Color.white.opacity(0.8))
+                    .font(.system(size: 12))
+                    .foregroundColor(Color.white.opacity(0.85))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -865,7 +857,6 @@ struct ContentView: View {
         .shadow(color: Color.black.opacity(0.42), radius: 12, x: 0, y: -2)
     }
 
-    // MARK: - Bảng Thiết lập & Kiểm tra khóa màn hình
     private var setupModalView: some View {
         NavigationView {
             List {
@@ -897,9 +888,9 @@ struct ContentView: View {
                             .foregroundColor(nav.isNotificationGranted ? .green : .orange)
                             .font(.title3)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("2. Quyền Thông báo & Huawei Health")
+                            Text("2. Thông báo iPhone & Huawei Health")
                                 .font(.system(size: 15, weight: .bold))
-                            Text("Trong Huawei Health → Watch GT 2 → Thông báo: bật mục 'Khác (Other)'.")
+                            Text("Bật Âm thanh cho GT2 Nav trong Cài đặt iPhone và bật mục 'Khác (Other)' trong Huawei Health.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -910,17 +901,20 @@ struct ContentView: View {
                             .foregroundColor(nav.hasTestedWatch ? .green : .blue)
                             .font(.title3)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("3. Kiểm tra rung đồng hồ GT 2")
+                            Text("3. Thử rung GT 2 khi khóa màn hình")
                                 .font(.system(size: 15, weight: .bold))
-                            Button("Gửi tin rung thử sang GT 2") {
-                                nav.sendTestToWatch()
+                            Text("Bấm nút dưới rồi lập tức bấm nút nguồn tắt màn hình iPhone, sau 5 giây đồng hồ GT 2 sẽ rung.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Button("Gửi tin rung thử sau 5 giây") {
+                                nav.sendTestToWatch(delaySeconds: 5.0)
                             }
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                         }
                     }
                 }
 
-                Section(header: Text("Nhịp mốc báo rung sang GT 2")) {
+                Section(header: Text("Chế độ báo rung trên GT 2 (Kiểu dẫn đường ô tô)")) {
                     Picker("Khoảng cách báo rẽ", selection: $nav.milestonePreset) {
                         ForEach(MilestonePreset.allCases) { preset in
                             Text(preset.label).tag(preset)

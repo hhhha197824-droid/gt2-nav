@@ -38,9 +38,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         center.removeAllDeliveredNotifications()
     }
 
-    func sendWatchAlert(title: String, body: String) {
+    func sendWatchAlert(title: String, body: String, delaySeconds: TimeInterval = 0.25) {
         let center = UNUserNotificationCenter.current()
-        // Xóa thông báo cũ trước khi bắn tin mới để không rác màn hình khóa nhưng vẫn rung GT 2
+        // Xóa tin cũ để khay thông báo iPhone gọn gàng, mỗi nhịp rung GT 2 là 1 tin mới rõ ràng
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
 
@@ -48,8 +48,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         content.title = title
         content.body = body
         content.sound = .default
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
 
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 0.25, repeats: false)
+        let safeDelay = max(0.2, delaySeconds)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: safeDelay, repeats: false)
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
