@@ -3,11 +3,48 @@ import Combine
 import CoreLocation
 import MapKit
 
+struct SavedPlace: Codable, Equatable {
+    let latitude: Double
+    let longitude: Double
+    let title: String
+
+    var asDestination: ParsedDestination {
+        ParsedDestination(
+            coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+            title: title
+        )
+    }
+}
+
+enum MilestonePreset: String, CaseIterable, Identifiable {
+    case standard = "300,120,50"
+    case narrowCity = "200,80,40"
+    case highway = "400,150,60"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .standard: return "Chuẩn xe máy (300m - 120m - 50m)"
+        case .narrowCity: return "Phố hẹp / Hẻm (200m - 80m - 40m)"
+        case .highway: return "Đường lớn (400m - 150m - 60m)"
+        }
+    }
+
+    var values: [Int] {
+        switch self {
+        case .standard: return [300, 120, 50]
+        case .narrowCity: return [200, 80, 40]
+        case .highway: return [400, 150, 60]
+        }
+    }
+}
+
 final class PlaceSearchManager: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
     @Published var queryFragment: String = "" {
         didSet {
             let trimmed = queryFragment.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            if trimmed.isEmpty || trimmed.lowercased().hasPrefix("http") {
                 results = []
             } else {
                 completer.queryFragment = trimmed
@@ -39,7 +76,7 @@ final class PlaceSearchManager: NSObject, ObservableObject, MKLocalSearchComplet
 
     func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
         DispatchQueue.main.async {
-            self.results = Array(completer.results.prefix(6))
+            self.results = Array(completer.results.prefix(5))
         }
     }
 
@@ -74,10 +111,33 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
     @Published var errorMessage: String? = nil
     @Published var lastWatchAlertText: String = ""
     @Published var gpsReady: Bool = false
+    @Published var gpsAccuracyMeters: Int = 0
 
+    // Trạng thái quyền chạy ngầm khi khóa cứng nút nguồn
+    @Published var isAlwaysLocationGranted: Bool = false
+    @Published var isNotificationGranted: Bool = false
+    @Published var hasTestedWatch: Bool = false
+
+    // Dữ liệu bản đồ & mốc rung hiển thị trên UI
     @Published var userCoordinate: CLLocationCoordinate2D? = nil
     @Published var selectedDestination: CLLocationCoordinate2D? = nil
     @Published var currentRoute: MKRoute? = nil
+    @Published var triggeredMilestones: Set<Int> = []
+    @Published var milestonePreset: MilestonePreset = .standard {
+        didSet {
+            UserDefaults.standard.set(milestonePreset.rawValue, forKey: Keys.milestonePreset)
+        }
+    }
+
+    // Địa chỉ lưu nhanh Nhà / Công ty
+    @Published var savedHome: SavedPlace? = nil
+    @Published var savedWork: SavedPlace? = nil
+
+    private enum Keys {
+        static let milestonePreset = "gt2nav_milestone_preset_v3"
+        static let savedHome = "gt2nav_saved_home_v3"
+        static let savedWork = "gt2nav_saved_work_v3"
+    }
 
     private let locationManager = CLLocationManager()
     private var currentLocation: CLLocation?
@@ -85,14 +145,27 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
     private var steps: [MKRoute.Step] = []
     private var currentStepIndex: Int = 0
-    private var triggeredMilestones: Set<Int> = []
     private var offRouteCount: Int = 0
     private var lastRerouteDate: Date = .distantPast
 
-    private let alertMilestones: [Int] = [300, 120, 50]
+    // Bất biến toàn vẹn chuyến đi: chống rung lặp & chống rung muộn sau khi Dừng
+    private var activeTripId: String? = nil
+    private var sentAlertKeys: Set<String> = []
+    private var activeRouteTask: Task<Void, Never>? = nil
+
+    var activeMilestones: [Int] {
+        milestonePreset.values
+    }
 
     override init() {
         super.init()
+        if let raw = UserDefaults.standard.string(forKey: Keys.milestonePreset),
+           let preset = MilestonePreset(rawValue: raw) {
+            self.milestonePreset = preset
+        }
+        self.savedHome = Self.loadSavedPlace(forKey: Keys.savedHome)
+        self.savedWork = Self.loadSavedPlace(forKey: Keys.savedWork)
+
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = 5
@@ -101,7 +174,11 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     func preparePermissions() {
-        NotificationManager.shared.requestPermission()
+        NotificationManager.shared.requestPermission { [weak self] granted in
+            self?.isNotificationGranted = granted
+        }
+        refreshPermissionStates()
+
         let status = locationManager.authorizationStatus
         if status == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
@@ -111,19 +188,52 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         locationManager.startUpdatingLocation()
     }
 
+    func refreshPermissionStates() {
+        let auth = locationManager.authorizationStatus
+        DispatchQueue.main.async {
+            self.isAlwaysLocationGranted = (auth == .authorizedAlways)
+        }
+        NotificationManager.shared.checkPermissionStatus { [weak self] ok in
+            self?.isNotificationGranted = ok
+        }
+    }
+
+    func saveHome(_ dest: ParsedDestination) {
+        let place = SavedPlace(latitude: dest.coordinate.latitude, longitude: dest.coordinate.longitude, title: dest.title)
+        savedHome = place
+        Self.storeSavedPlace(place, forKey: Keys.savedHome)
+    }
+
+    func saveWork(_ dest: ParsedDestination) {
+        let place = SavedPlace(latitude: dest.coordinate.latitude, longitude: dest.coordinate.longitude, title: dest.title)
+        savedWork = place
+        Self.storeSavedPlace(place, forKey: Keys.savedWork)
+    }
+
     func sendTestToWatch() {
         let title = ">> PHAI 100m"
         let body = "Test ket noi thanh cong voi dong ho GT 2!"
         NotificationManager.shared.sendWatchAlert(title: title, body: body)
         DispatchQueue.main.async {
+            self.hasTestedWatch = true
             self.lastWatchAlertText = "\(title) | \(body)"
         }
     }
 
+    func resolveInputToDestination(_ input: String) async throws -> ParsedDestination {
+        return try await GoogleMapsLinkParser.resolve(input: input, near: currentLocation)
+    }
+
     func startNavigation(to coordinate: CLLocationCoordinate2D, title: String) {
+        activeRouteTask?.cancel()
+        let newTripId = UUID().uuidString
+
         DispatchQueue.main.async {
             self.errorMessage = nil
             self.isLoading = true
+            self.activeTripId = newTripId
+            self.sentAlertKeys.removeAll()
+            self.triggeredMilestones.removeAll()
             self.destinationCoordinate = coordinate
             self.selectedDestination = coordinate
             self.destinationName = title
@@ -135,24 +245,34 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
             locationManager.requestAlwaysAuthorization()
         }
 
-        Task {
+        activeRouteTask = Task {
             do {
                 try await self.waitForLocationIfNeeded()
-                await self.calculateRoute(to: coordinate, isReroute: false)
+                guard !Task.isCancelled else { return }
+                await self.calculateRoute(to: coordinate, tripId: newTripId, isReroute: false)
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    self.isLoading = false
-                    self.errorMessage = error.localizedDescription
-                    self.statusText = "Không thể bắt đầu dẫn đường"
+                    if self.activeTripId == newTripId {
+                        self.isLoading = false
+                        self.errorMessage = error.localizedDescription
+                        self.statusText = "Không thể bắt đầu dẫn đường"
+                    }
                 }
             }
         }
     }
 
     func startNavigation(input: String) {
+        activeRouteTask?.cancel()
+        let newTripId = UUID().uuidString
+
         DispatchQueue.main.async {
             self.errorMessage = nil
             self.isLoading = true
+            self.activeTripId = newTripId
+            self.sentAlertKeys.removeAll()
+            self.triggeredMilestones.removeAll()
             self.statusText = "Đang đọc link Google Maps..."
         }
 
@@ -161,41 +281,54 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
             locationManager.requestAlwaysAuthorization()
         }
 
-        Task {
+        activeRouteTask = Task {
             do {
                 let dest = try await GoogleMapsLinkParser.resolve(input: input, near: self.currentLocation)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard self.activeTripId == newTripId else { return }
                     self.destinationCoordinate = dest.coordinate
                     self.selectedDestination = dest.coordinate
                     self.destinationName = dest.title
                     self.statusText = "Đang tính lộ trình đến \(dest.title)..."
                 }
                 try await self.waitForLocationIfNeeded()
-                await self.calculateRoute(to: dest.coordinate, isReroute: false)
+                guard !Task.isCancelled else { return }
+                await self.calculateRoute(to: dest.coordinate, tripId: newTripId, isReroute: false)
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    self.isLoading = false
-                    self.errorMessage = error.localizedDescription
-                    self.statusText = "Không thể bắt đầu dẫn đường"
+                    if self.activeTripId == newTripId {
+                        self.isLoading = false
+                        self.errorMessage = error.localizedDescription
+                        self.statusText = "Không thể bắt đầu dẫn đường"
+                    }
                 }
             }
         }
     }
 
     func stopNavigation() {
+        // Hủy ngay các tác vụ tính đường đang chạy dở & khóa tripId để không rung muộn
+        activeRouteTask?.cancel()
+        activeRouteTask = nil
+        NotificationManager.shared.clearAllAlerts()
+
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
 
         DispatchQueue.main.async {
+            self.activeTripId = nil
             self.isNavigating = false
             self.isLoading = false
             self.steps = []
             self.currentStepIndex = 0
             self.triggeredMilestones.removeAll()
+            self.sentAlertKeys.removeAll()
             self.destinationCoordinate = nil
             self.selectedDestination = nil
             self.currentRoute = nil
-            self.statusText = "Đã dừng dẫn đường"
+            self.statusText = "Đã dừng dẫn đường (tắt GPS nền tiết kiệm pin)"
         }
     }
 
@@ -214,7 +347,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         }
     }
 
-    private func calculateRoute(to destination: CLLocationCoordinate2D, isReroute: Bool) async {
+    private func calculateRoute(to destination: CLLocationCoordinate2D, tripId: String, isReroute: Bool) async {
         guard let origin = currentLocation else { return }
 
         let request = MKDirections.Request()
@@ -225,16 +358,22 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         let directions = MKDirections(request: request)
         do {
             let response = try await directions.calculate()
+            guard !Task.isCancelled else { return }
             guard let route = response.routes.first else {
                 await MainActor.run {
-                    self.isLoading = false
-                    self.errorMessage = "Không tìm thấy tuyến đường phù hợp."
+                    if self.activeTripId == tripId {
+                        self.isLoading = false
+                        self.errorMessage = "Không tìm thấy tuyến đường phù hợp."
+                    }
                 }
                 return
             }
 
             let validSteps = route.steps.filter { !$0.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             await MainActor.run {
+                // Nếu người dùng đã bấm Dừng trong lúc chờ mạng thì bỏ qua kết quả đến muộn
+                guard self.activeTripId == tripId else { return }
+
                 self.currentRoute = route
                 self.steps = validSteps
                 self.currentStepIndex = 0
@@ -243,20 +382,29 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
                 self.isLoading = false
                 self.isNavigating = true
                 self.remainingTotalDistance = route.distance
-                self.statusText = isReroute ? "Đã tính lại lộ trình mới" : "Đang dẫn đường (có thể khóa màn hình)"
+                self.statusText = isReroute ? "Đã tính lại lộ trình mới" : "Đang dẫn đường (khóa màn hình vẫn chạy)"
 
+                // Giữ GPS sống liên tục khi bấm nút nguồn khóa cứng màn hình
                 self.locationManager.allowsBackgroundLocationUpdates = true
                 self.locationManager.showsBackgroundLocationIndicator = true
                 self.locationManager.startUpdatingLocation()
 
-                self.announceCurrentStep(prefixNote: isReroute ? "[TIM LAI DUONG] " : "")
+                let initKey = isReroute ? "reroute:\(Int(Date().timeIntervalSince1970 / 10))" : "step:0:init"
+                self.announceCurrentStep(
+                    tripId: tripId,
+                    idempotencyKey: initKey,
+                    prefixNote: isReroute ? "[TIM LAI DUONG] " : ""
+                )
             }
         } catch {
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                self.isLoading = false
-                if !isReroute {
-                    self.errorMessage = "Lỗi tính đường: \(error.localizedDescription)"
-                    self.statusText = "Không thể tính lộ trình"
+                if self.activeTripId == tripId {
+                    self.isLoading = false
+                    if !isReroute {
+                        self.errorMessage = "Lỗi tính đường: \(error.localizedDescription)"
+                        self.statusText = "Không thể tính lộ trình"
+                    }
                 }
             }
         }
@@ -264,6 +412,9 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
+        DispatchQueue.main.async {
+            self.isAlwaysLocationGranted = (status == .authorizedAlways)
+        }
         if status == .authorizedWhenInUse || status == .authorizedAlways {
             manager.startUpdatingLocation()
         }
@@ -277,6 +428,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
         DispatchQueue.main.async {
             self.gpsReady = true
+            self.gpsAccuracyMeters = Int(latest.horizontalAccuracy.rounded())
             self.userCoordinate = latest.coordinate
             self.currentSpeedKmh = max(0, Int((latest.speed * 3.6).rounded()))
         }
@@ -287,14 +439,26 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     private func processNavigationUpdate(with location: CLLocation) {
-        guard let destCoord = destinationCoordinate, !steps.isEmpty else { return }
+        guard let tripId = activeTripId,
+              let destCoord = destinationCoordinate,
+              !steps.isEmpty else { return }
 
         let destLoc = CLLocation(latitude: destCoord.latitude, longitude: destCoord.longitude)
         let distToDest = location.distance(from: destLoc)
 
         if distToDest < 25 {
-            sendAlert(title: "[OK] DA DEN NOI", body: destinationName)
-            stopNavigation()
+            sendIdempotentAlert(
+                tripId: tripId,
+                key: "arrived",
+                title: "[OK] DA DEN NOI",
+                body: destinationName
+            )
+            // Trì hoãn dọn state 1s để không xóa ngay thông báo Đã đến nơi vừa gửi
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                if self?.activeTripId == tripId {
+                    self?.stopNavigation()
+                }
+            }
             return
         }
 
@@ -312,22 +476,36 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
 
         if distToEnd < 25 && currentStepIndex + 1 < steps.count {
             currentStepIndex += 1
-            triggeredMilestones.removeAll()
+            DispatchQueue.main.async {
+                self.triggeredMilestones.removeAll()
+            }
             offRouteCount = 0
-            announceCurrentStep(prefixNote: "")
+            announceCurrentStep(
+                tripId: tripId,
+                idempotencyKey: "step:\(currentStepIndex):init",
+                prefixNote: ""
+            )
             return
         }
 
-        for milestone in alertMilestones {
+        let milestones = activeMilestones
+        for milestone in milestones {
             if distToEnd <= Double(milestone) && !triggeredMilestones.contains(milestone) {
-                for m in alertMilestones where m >= milestone {
-                    triggeredMilestones.insert(m)
+                DispatchQueue.main.async {
+                    for m in milestones where m >= milestone {
+                        self.triggeredMilestones.insert(m)
+                    }
                 }
                 let upcoming = nextStepInstructionOrCurrent()
                 let tag = directionTag(for: upcoming)
                 let title = "\(tag) \(milestone)m"
                 let body = cleanBodyText(upcoming)
-                sendAlert(title: title, body: body)
+                sendIdempotentAlert(
+                    tripId: tripId,
+                    key: "step:\(currentStepIndex):ms:\(milestone)",
+                    title: title,
+                    body: body
+                )
                 break
             }
         }
@@ -338,8 +516,9 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
             if offRouteCount >= 3 && Date().timeIntervalSince(lastRerouteDate) > 15 {
                 lastRerouteDate = Date()
                 offRouteCount = 0
-                Task {
-                    await self.calculateRoute(to: destCoord, isReroute: true)
+                activeRouteTask?.cancel()
+                activeRouteTask = Task {
+                    await self.calculateRoute(to: destCoord, tripId: tripId, isReroute: true)
                 }
             }
         } else {
@@ -347,7 +526,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         }
     }
 
-    private func announceCurrentStep(prefixNote: String) {
+    private func announceCurrentStep(tripId: String, idempotencyKey: String, prefixNote: String) {
         guard currentStepIndex < steps.count else { return }
         let step = steps[currentStepIndex]
         let distText = formatDistanceShort(step.distance)
@@ -360,7 +539,7 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
             self.currentStreetText = self.cleanBodyText(upcoming)
             self.distanceToNextTurn = step.distance
         }
-        sendAlert(title: title, body: body)
+        sendIdempotentAlert(tripId: tripId, key: idempotencyKey, title: title, body: body)
     }
 
     private func nextStepInstructionOrCurrent() -> String {
@@ -373,7 +552,12 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         return destinationName
     }
 
-    private func sendAlert(title: String, body: String) {
+    private func sendIdempotentAlert(tripId: String, key: String, title: String, body: String) {
+        guard activeTripId == tripId else { return }
+        let fullKey = "\(tripId):\(key)"
+        guard !sentAlertKeys.contains(fullKey) else { return }
+        sentAlertKeys.insert(fullKey)
+
         NotificationManager.shared.sendWatchAlert(title: title, body: body)
         DispatchQueue.main.async {
             self.lastWatchAlertText = "\(title) | \(body)"
@@ -443,5 +627,16 @@ final class NavigationManager: NSObject, ObservableObject, CLLocationManagerDele
         }
         let rounded = max(10, Int((meters / 10.0).rounded()) * 10)
         return "\(rounded)m"
+    }
+
+    private static func loadSavedPlace(forKey key: String) -> SavedPlace? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(SavedPlace.self, from: data)
+    }
+
+    private static func storeSavedPlace(_ place: SavedPlace, forKey key: String) {
+        if let data = try? JSONEncoder().encode(place) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 }
